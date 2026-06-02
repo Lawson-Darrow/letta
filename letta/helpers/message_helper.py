@@ -8,7 +8,7 @@ import httpx
 from letta import __version__, system
 from letta.errors import LettaImageFetchError, LettaInvalidArgumentError
 from letta.schemas.enums import MessageRole
-from letta.schemas.letta_message_content import Base64Image, ImageContent, ImageSourceType, TextContent
+from letta.schemas.letta_message_content import Base64Image, ImageContent, ImageSourceType, TextContent, UrlImage
 from letta.schemas.message import Message, MessageCreate
 
 
@@ -87,6 +87,49 @@ def _parse_data_image_url(url: str) -> tuple[str, str]:
         return image_data, image_media_type
     except ValueError as exc:
         raise LettaImageFetchError(url=url[:100] + "...", reason="Invalid data URL format") from exc
+
+
+def convert_openai_image_content_to_letta(item: dict) -> ImageContent:
+    """Normalize a standard OpenAI ``image_url`` content block into Letta's native ImageContent.
+
+    OpenAI clients send vision inputs as ``{"type": "image_url", "image_url": {"url": ...}}``,
+    supporting both base64 data URLs and remote http(s) URLs. Letta's native message format uses
+    ``{"type": "image", "source": {...}}``, so the OpenAI-compatible endpoint must translate these
+    blocks before they reach MessageCreate validation.
+    """
+    url = item.get("image_url", {}).get("url")
+    if not isinstance(url, str) or not url:
+        raise LettaInvalidArgumentError(
+            message="OpenAI 'image_url' content block is missing a string 'image_url.url'.",
+            argument_name="content",
+        )
+
+    if url.startswith("data:"):
+        image_data, image_media_type = _parse_data_image_url(url)
+        return ImageContent(source=Base64Image(media_type=image_media_type, data=image_data))
+
+    return ImageContent(source=UrlImage(url=url))
+
+
+def translate_openai_message_content(content: str | list) -> str | list:
+    """Translate OpenAI-format content into Letta's native content shape for MessageCreate.
+
+    String content is passed through unchanged. List content has any OpenAI ``image_url`` blocks
+    rewritten into native ImageContent, while ``text`` blocks (and already-native blocks) are left
+    as-is so they validate against Letta's content union.
+    """
+    if not isinstance(content, list):
+        return content
+
+    translated = []
+    for item in content:
+        if isinstance(item, dict) and item.get("type") == "image_url":
+            translated.append(convert_openai_image_content_to_letta(item))
+        elif isinstance(item, dict) and item.get("type") == "text":
+            translated.append(TextContent(text=item.get("text", "")))
+        else:
+            translated.append(item)
+    return translated
 
 
 async def convert_message_creates_to_messages(

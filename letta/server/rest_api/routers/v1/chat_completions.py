@@ -7,6 +7,7 @@ from openai.types.chat.chat_completion_message_param import ChatCompletionMessag
 from pydantic import BaseModel, Field
 
 from letta.errors import LettaInvalidArgumentError
+from letta.helpers.message_helper import translate_openai_message_content
 from letta.log import get_logger
 from letta.schemas.enums import MessageRole
 from letta.schemas.letta_request import LettaStreamingRequest
@@ -89,10 +90,12 @@ async def _handle_chat_completion(
             argument_name="messages",
         )
 
+    # Normalize OpenAI content blocks (e.g. image_url) into Letta's native content shape
+    # before MessageCreate validation, since the content union only accepts native tags.
     letta_messages = [
         MessageCreate(
             role=MessageRole.user,
-            content=last_user_message.get("content", ""),
+            content=translate_openai_message_content(last_user_message.get("content", "")),
         )
     ]
 
